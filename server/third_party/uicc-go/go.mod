@@ -1,6 +1,6 @@
 module github.com/damonto/uicc-go
 
-go 1.26.3
+go 1.25
 
 require (
 	github.com/ElMostafaIdrassi/goscard v1.0.0

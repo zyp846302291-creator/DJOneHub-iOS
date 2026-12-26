@@ -73,6 +73,7 @@ class SignalingClient: NSObject {
     private var serverURL: URL
     private var isConnected = false
     private var reconnectTimer: Timer?
+    private var heartbeatTimer: Timer?
     private var reconnectInterval: TimeInterval = 2.0
     private var lastCallState: CallStatePush?
     // Background task to keep WebSocket alive
@@ -107,6 +108,7 @@ class SignalingClient: NSObject {
     func disconnect() {
         reconnectTimer?.invalidate()
         reconnectTimer = nil
+        stopHeartbeat()
         webSocket?.cancel(with: .normalClosure, reason: nil)
         webSocket = nil
         isConnected = false
@@ -224,6 +226,28 @@ class SignalingClient: NSObject {
         }
     }
 
+    // MARK: - 应用层心跳
+
+    /// 每 20 秒发一次应用层 ping。
+    /// 原因：proxy 每 30 秒发协议层 ping、读超时 60 秒；App 此前从不主动发任何数据，
+    /// 空闲连接会被路径上的中间设备（代理/NAT）悄悄掐掉——实测连上几秒即断，
+    /// 拨号因此无门。20 秒 < 30 秒 ping 间隔，保证链路上始终有流量。
+    /// 定时器挂在 .common 模式：默认模式的 Timer 在 App 进后台会被暂停，
+    /// 导致断开后在后台永不重连。
+    private func startHeartbeat() {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            guard let self = self, self.isConnected else { return }
+            self.send(type: "ping", payload: nil)
+        }
+        RunLoop.main.add(heartbeatTimer!, forMode: .common)
+    }
+
+    private func stopHeartbeat() {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
+    }
+
     var onAudioFrame: ((Data) -> Void)?
 
     private func receiveMessage() {
@@ -312,6 +336,7 @@ class SignalingClient: NSObject {
         if isConnected {
             isConnected = false
         }
+        stopHeartbeat()
         // Do NOT stop keepAlive here — keep app alive in background so reconnect works
         delegate?.signalingDidDisconnect(self, error: error)
         scheduleReconnect()
@@ -319,10 +344,12 @@ class SignalingClient: NSObject {
 
     private func scheduleReconnect() {
         reconnectTimer?.invalidate()
+        // .common 模式：默认模式的 Timer 进后台即暂停，断开后在后台永远不会重连
         reconnectTimer = Timer.scheduledTimer(withTimeInterval: reconnectInterval, repeats: false) { [weak self] _ in
             print("[Signaling] reconnecting...")
             self?.connect()
         }
+        RunLoop.main.add(reconnectTimer!, forMode: .common)
     }
 }
 
@@ -332,6 +359,7 @@ extension SignalingClient: URLSessionWebSocketDelegate {
         isConnected = true
         reconnectInterval = 2.0
         keepAlive.start()
+        startHeartbeat()
         print("[Signaling] connected to \(serverURL)")
         delegate?.signalingDidConnect(self)
         // 连接建立后把推送凭证发给 proxy：Mac 侧收到来电且 iPhone 不在线时，

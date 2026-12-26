@@ -1,6 +1,6 @@
 module github.com/damonto/euicc-go
 
-go 1.26.3
+go 1.25
 
 require (
 	github.com/damonto/uicc-go v0.0.0-20260629073618-7ddada6bb13e
